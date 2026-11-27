@@ -16,6 +16,8 @@ data class Event(
     val content: String,
     val sig: String,
 ) {
+    val address: String = base32(hexToBytes(pubkey) ?: ByteArray(0))
+
     fun canonical(): String = buildString {
         append("[0,")
         append(jsonQuote(pubkey))
