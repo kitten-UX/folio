@@ -1,0 +1,24 @@
+.runtime/
+.demo/
+.venv/
+.secrets/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.db
+*.db-wal
+*.db-shm
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+.idea/
+*.iml
+*.p12
+*.jks
+*.keystore
+
+# signing material
+android/app/release/
