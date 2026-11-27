@@ -180,7 +180,7 @@ class Rebroadcaster(threading.Thread):
         self.dropped = 0
         self._seen: set[str] = set()
         self._lock = threading.Lock()
-        self._stop = threading.Event()
+        self._stop_event = threading.Event()
         self._busy = threading.Event()
 
     def enqueue(self, event: dict) -> bool:
@@ -204,7 +204,7 @@ class Rebroadcaster(threading.Thread):
         return self.queue.qsize()
 
     def stop(self) -> None:
-        self._stop.set()
+        self._stop_event.set()
         try:
             self.queue.put_nowait(None)
         except queue.Full:
@@ -220,7 +220,7 @@ class Rebroadcaster(threading.Thread):
 
     def run(self) -> None:
         interval = 1.0 / self.rate
-        while not self._stop.is_set():
+        while not self._stop_event.is_set():
             try:
                 event = self.queue.get(timeout=0.2)
             except queue.Empty:
@@ -249,18 +249,18 @@ class PresenceBeacon(threading.Thread):
         super().__init__(daemon=True, name="forum-presence")
         self.sync = sync
         self.interval = max(5.0, float(interval))
-        self._stop = threading.Event()
+        self._stop_event = threading.Event()
         self._wake = threading.Event()
 
     def wake(self) -> None:
         self._wake.set()
 
     def stop(self) -> None:
-        self._stop.set()
+        self._stop_event.set()
         self._wake.set()
 
     def run(self) -> None:
-        while not self._stop.is_set():
+        while not self._stop_event.is_set():
             if self.sync.node_id:
                 self.sync._presence_once()  # noqa: SLF001 - internal helper
             self._wake.wait(self.interval)
