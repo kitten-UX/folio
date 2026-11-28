@@ -31,7 +31,7 @@ class ForumViewModel(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val deleted = mutableSetOf<String>()
     private val pendingTombstones = mutableMapOf<String, String>()
-    private var subscription: RelayClient.Subscription? = null
+    private var subscription: Subscription? = null
 
     var identity by mutableStateOf(store.load())
         private set
