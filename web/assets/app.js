@@ -19,6 +19,8 @@
     detailEvent: null,
     profileAddress: "",
     pendingMnemonic: "",
+    onboardingBack: "",
+    createFmt: "words",
     confirmResolve: null,
     snackbarTimer: 0,
     pollTimer: 0,
@@ -207,6 +209,11 @@
     $("#lock-screen").hidden = true;
     $("#app").hidden = true;
     $("#onboarding").hidden = false;
+    const back = $("#onboarding-back");
+    if (back) {
+      back.hidden = !state.onboardingBack;
+      $("#onboarding-back-label").textContent = `返回 ${state.onboardingBack || "原账号"}`;
+    }
     $("#create-password").focus();
   }
 
@@ -227,8 +234,11 @@
     if (avatar) avatar.innerHTML = status.identity.identicon || "";
     const address = $("#lock-address");
     if (address) address.textContent = status.identity.address;
+    const encrypted = status.encrypted !== false;
+    $("#unlock-password-field").hidden = !encrypted;
+    $("#unlock-hint").hidden = encrypted;
     $("#unlock-password").value = "";
-    $("#unlock-password").focus();
+    if (encrypted) $("#unlock-password").focus();
   }
 
   function showApp() {
@@ -547,6 +557,7 @@
       } else if (result.status.locked) {
         showLockScreen();
       } else {
+        state.onboardingBack = "";
         showApp();
         await loadFeed();
         await loadNetwork();
@@ -555,6 +566,29 @@
     } catch (error) {
       handleError(error);
     }
+  }
+
+  function randomAccountName() {
+    const alphabet = "abcdefghjkmnpqrstuvwxyz23456789";
+    let suffix = "";
+    const bytes = new Uint8Array(5);
+    crypto.getRandomValues(bytes);
+    bytes.forEach((byte) => {
+      suffix += alphabet[byte % alphabet.length];
+    });
+    return `acct-${suffix}`;
+  }
+
+  async function addAccount() {
+    const name = randomAccountName();
+    try {
+      const data = await api("/api/accounts");
+      const current = (data.accounts || []).find((account) => account.current && account.has_identity);
+      if (current) state.onboardingBack = current.name;
+    } catch (error) {
+      // 记不住原账号也不阻塞：仍可切换。
+    }
+    await switchAccount(name);
   }
 
   async function doPull() {
@@ -1117,15 +1151,27 @@
       });
     });
 
+    $$("[data-fmt]").forEach((button) => {
+      button.addEventListener("click", () => {
+        state.createFmt = button.dataset.fmt;
+        $$("[data-fmt]").forEach((item) => {
+          item.classList.toggle("is-selected", item === button);
+          item.setAttribute("aria-checked", item === button ? "true" : "false");
+        });
+      });
+    });
+
     $("#create-vanity").addEventListener("input", (event) => {
-      const suffix = event.target.value.trim().toLowerCase();
+      const raw = event.target.value.trim();
+      const suffix = raw.toLowerCase();
+      event.target.value = suffix;
       const hint = $("#vanity-hint");
       if (!suffix) {
         hint.textContent = "后缀越长越慢；搜索超时会自动放弃并提示。";
         return;
       }
       if (!/^[a-z2-7]{1,6}$/.test(suffix)) {
-        hint.textContent = "只允许 a-z 与 2-7，最多 6 位。";
+        hint.textContent = "只允许 a-z 与 2-7；0、1、8、9 不能用于地址后缀。";
         return;
       }
       const estimate = (32 ** suffix.length) / 18000;
@@ -1138,36 +1184,47 @@
       errorBox.hidden = true;
       const password = $("#create-password").value;
       const confirm = $("#create-password2").value;
-      if (password.length < 8) {
-        errorBox.textContent = "密码至少 8 位";
+      if ((password || confirm) && password.length < 8) {
+        errorBox.textContent = "密码至少 8 位（或两端都留空表示不设密码）";
         errorBox.hidden = false;
         return;
       }
-      if (password !== confirm) {
+      if ((password || confirm) && password !== confirm) {
         errorBox.textContent = "两次密码不一致";
         errorBox.hidden = false;
         return;
       }
-      const suffix = $("#create-vanity").value.trim();
+      const suffix = $("#create-vanity").value.trim().toLowerCase();
+      $("#create-vanity").value = suffix;
       if (suffix && !/^[a-z2-7]{1,6}$/.test(suffix)) {
-        errorBox.textContent = "靓号后缀只能使用 a-z 与 2-7";
+        errorBox.textContent = "靓号后缀只能使用 a-z 与 2-7；0、1、8、9 不允许";
         errorBox.hidden = false;
         return;
       }
       const button = $("#create-submit");
       button.disabled = true;
-      button.textContent = "正在生成密钥…";
+      const startedAt = Date.now();
+      const searchTimer = setInterval(() => {
+        const seconds = ((Date.now() - startedAt) / 1000).toFixed(1);
+        button.textContent = suffix
+          ? `正在搜索“${suffix}”… ${seconds}s`
+          : `正在生成密钥… ${seconds}s`;
+      }, 100);
       try {
         const result = await api("/api/identity", {
           method: "POST",
-          body: { password, words: createWords, vanity_suffix: suffix, max_seconds: 60 },
+          body: { password, words: createWords, fmt: state.createFmt, vanity_suffix: suffix, max_seconds: 60 },
         });
         state.pendingMnemonic = result.mnemonic;
+        if (result.vanity_attempts) {
+          snackbar(`靓号已找到，尝试 ${result.vanity_attempts} 次`);
+        }
         openMnemonic(result.mnemonic);
       } catch (error) {
         errorBox.textContent = error.message;
         errorBox.hidden = false;
       } finally {
+        clearInterval(searchTimer);
         button.disabled = false;
         button.innerHTML = '<svg class="icon"><use href="#i-person"/></svg>创建并解锁';
       }
@@ -1180,13 +1237,13 @@
       const mnemonic = $("#import-mnemonic").value.trim();
       const password = $("#import-password").value;
       const confirm = $("#import-password2").value;
-      if (mnemonic.split(/\s+/).length < 12) {
-        errorBox.textContent = "请输入 12 或 24 个助记词";
+      if (!mnemonic) {
+        errorBox.textContent = "请输入助记词";
         errorBox.hidden = false;
         return;
       }
-      if (password.length < 8 || password !== confirm) {
-        errorBox.textContent = "密码至少 8 位且两次一致";
+      if ((password || confirm) && (password.length < 8 || password !== confirm)) {
+        errorBox.textContent = "密码至少 8 位且两次一致（或两端都留空表示不加密）";
         errorBox.hidden = false;
         return;
       }
@@ -1202,10 +1259,20 @@
     });
   }
 
+  function mnemonicCells(mnemonic) {
+    const parts = mnemonic.trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 1 && parts[0].length % 2 === 0 && /[\u4e00-\u9fff]/.test(parts[0])) {
+      const text = parts[0];
+      return Array.from({ length: text.length / 2 }, (_, i) => text.slice(i * 2, i * 2 + 2));
+    }
+    return parts;
+  }
+
   function openMnemonic(mnemonic) {
     const grid = $("#mnemonic-grid");
     grid.innerHTML = "";
-    mnemonic.split(/\s+/).forEach((word, index) => {
+    state.pendingMnemonicText = mnemonic;
+    mnemonicCells(mnemonic).forEach((word, index) => {
       const cell = document.createElement("div");
       cell.className = "mnemonic-word";
       cell.innerHTML = `<span>${String(index + 1).padStart(2, "0")}</span>${escapeHtml(word)}`;
@@ -1222,13 +1289,16 @@
     });
     $("#mnemonic-copy").addEventListener("click", async () => {
       try {
-        await navigator.clipboard.writeText(state.pendingMnemonic);
+        await navigator.clipboard.writeText(
+          mnemonicCells(state.pendingMnemonicText).join(" "),
+        );
         snackbar("已复制，但仍建议离线手写");
       } catch (error) {
         snackbar("复制失败，请手动选择文本");
       }
     });
     $("#mnemonic-continue").addEventListener("click", async () => {
+      state.pendingMnemonicText = "";
       state.pendingMnemonic = "";
       $("#mnemonic-grid").innerHTML = "";
       closeDialog("dialog-mnemonic");
@@ -1277,14 +1347,11 @@
       }
     });
     $("#identity-chip").addEventListener("click", () => openAccounts());
-    $("#account-create").addEventListener("click", () => {
-      const name = $("#account-name").value.trim();
-      if (!name) {
-        snackbar("先输入账号名");
-        return;
-      }
-      $("#account-name").value = "";
-      switchAccount(name);
+    $("#account-create").addEventListener("click", addAccount);
+    $("#lock-switch").addEventListener("click", () => openAccounts());
+    $("#lock-add-account").addEventListener("click", addAccount);
+    $("#onboarding-back").addEventListener("click", () => {
+      if (state.onboardingBack) switchAccount(state.onboardingBack);
     });
     $("#network-chip").addEventListener("click", openNetwork);
     $("#network-refresh").addEventListener("click", () => loadNetwork(true));

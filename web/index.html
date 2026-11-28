@@ -66,6 +66,9 @@
         <button class="segmented__item is-selected" role="tab" aria-selected="true" data-tab="create">创建身份</button>
         <button class="segmented__item" role="tab" aria-selected="false" data-tab="import">导入助记词</button>
       </div>
+      <button class="md-btn md-btn--text md-btn--full" type="button" id="onboarding-back" hidden>
+        <svg class="icon"><use href="#i-reply"/></svg><span id="onboarding-back-label">返回原账号</span>
+      </button>
 
       <form id="create-form" class="stack" novalidate>
         <div class="section-label">助记词长度</div>
@@ -73,6 +76,12 @@
           <button type="button" class="segmented__item is-selected" data-words="12" role="radio" aria-checked="true">12 词</button>
           <button type="button" class="segmented__item" data-words="24" role="radio" aria-checked="false">24 词</button>
         </div>
+        <div class="section-label">助记词样式</div>
+        <div class="segmented" role="radiogroup" aria-label="助记词样式">
+          <button type="button" class="segmented__item is-selected" data-fmt="words" role="radio" aria-checked="true">标准词</button>
+          <button type="button" class="segmented__item" data-fmt="pair" role="radio" aria-checked="false">双字词（12 格 × 2 字）</button>
+        </div>
+        <p class="supporting">双字词模式生成 24 个连续汉字，正好写满 12 格备份卡，每格 2 个字。</p>
 
         <div class="md-field">
           <input id="create-vanity" type="text" placeholder=" " maxlength="6" autocomplete="off" spellcheck="false">
@@ -81,13 +90,14 @@
         <p class="supporting" id="vanity-hint">后缀越长越慢；搜索超时会自动放弃并提示。</p>
 
         <div class="md-field">
-          <input id="create-password" type="password" placeholder=" " minlength="8" autocomplete="new-password">
-          <label for="create-password">密码（至少 8 位）</label>
+          <input id="create-password" type="password" placeholder=" " autocomplete="new-password">
+          <label for="create-password">密码（可选）</label>
         </div>
         <div class="md-field">
           <input id="create-password2" type="password" placeholder=" " autocomplete="new-password">
-          <label for="create-password2">再次输入密码</label>
+          <label for="create-password2">再次输入密码（留空则不设密码）</label>
         </div>
+        <p class="supporting">不设密码时私钥仍只保存在本机（0600 文件），锁定功能不会生效；设密码则解锁需要输入。</p>
         <p class="supporting supporting--error" id="create-error" hidden></p>
         <button class="md-btn md-btn--filled md-btn--full" type="submit" id="create-submit">
           <svg class="icon"><use href="#i-person"/></svg>创建并解锁
@@ -95,14 +105,13 @@
         <p class="supporting">创建后会显示一次助记词。它是唯一恢复方式，请离线抄写。</p>
       </form>
 
-      <form id="import-form" class="stack" hidden novalidate>
-        <div class="md-field md-field--area">
+      <form id="import-form" class="stack" hidden novalidate>        <div class="md-field md-field--area">
           <textarea id="import-mnemonic" rows="4" placeholder=" " spellcheck="false"></textarea>
-          <label for="import-mnemonic">12 或 24 个中文词，空格分隔</label>
+          <label for="import-mnemonic">12 / 24 个词，或 24 / 48 个双字汉字</label>
         </div>
         <div class="md-field">
-          <input id="import-password" type="password" placeholder=" " minlength="8" autocomplete="new-password">
-          <label for="import-password">设置本机密码</label>
+          <input id="import-password" type="password" placeholder=" " autocomplete="new-password">
+          <label for="import-password">本机密码（可选，留空不加密）</label>
         </div>
         <div class="md-field">
           <input id="import-password2" type="password" placeholder=" " autocomplete="new-password">
@@ -123,15 +132,20 @@
       <h2 class="md-headline-small">身份已锁定</h2>
       <p class="md-body-medium muted" id="lock-address"></p>
       <form id="unlock-form" class="stack" novalidate>
-        <div class="md-field">
+        <div class="md-field" id="unlock-password-field">
           <input id="unlock-password" type="password" placeholder=" " autocomplete="current-password">
           <label for="unlock-password">密码</label>
         </div>
+        <p class="supporting" id="unlock-hint" hidden>此身份未设密码，直接解锁即可。</p>
         <p class="supporting supporting--error" id="unlock-error" hidden></p>
         <button class="md-btn md-btn--filled md-btn--full" type="submit">
           <svg class="icon"><use href="#i-lock"/></svg>解锁
         </button>
       </form>
+      <div class="dialog-actions" style="justify-content:center">
+        <button class="md-btn md-btn--tonal" type="button" id="lock-switch">切换账号</button>
+        <button class="md-btn md-btn--text" type="button" id="lock-add-account">新建账号</button>
+      </div>
       <p class="supporting">闲置一段时间后会自动锁定；私钥只在内存中。</p>
     </div>
   </div>
@@ -459,7 +473,7 @@
         <span class="md-chip md-chip--warning"><svg class="icon"><use href="#i-shield"/></svg>只显示一次</span>
       </div>
       <p class="md-body-medium">
-        这些词能恢复你的身份。任意 12/24 个词泄露都等于身份泄露；请离线保存，不要截图发群。
+        这些词能恢复你的身份。双字词模式下每格抄 2 个汉字，共 12 格。任意形式泄露都等于身份泄露；请离线保存，不要截图发群。
       </p>
       <div class="mnemonic-grid" id="mnemonic-grid"></div>
       <label class="check-row">
@@ -506,16 +520,10 @@
         </button>
       </div>
       <div id="account-list" class="account-list"></div>
-      <div class="inline-add">
-        <div class="md-field md-field--compact">
-          <input id="account-name" type="text" placeholder=" " maxlength="24" autocomplete="off" spellcheck="false">
-          <label for="account-name">新账号名（字母/数字/_/-）</label>
-        </div>
-        <button class="icon-btn icon-btn--tonal" type="button" id="account-create" aria-label="新建账号">
-          <svg class="icon"><use href="#i-add"/></svg>
-        </button>
-      </div>
-      <p class="supporting">每个账号有独立的身份、缓存和设置；新建后需要创建或导入身份。</p>
+      <button class="md-btn md-btn--tonal md-btn--full" type="button" id="account-create">
+        <svg class="icon"><use href="#i-add-circle"/></svg>新建账号
+      </button>
+      <p class="supporting">每个账号有独立的身份、缓存和设置；新建后会进入初始化页面，可随时返回原账号。</p>
       <div class="dialog-actions">
         <button class="md-btn md-btn--tonal" type="button" data-close>关闭</button>
       </div>
@@ -572,7 +580,7 @@
       <div id="network-relays" class="network-list"></div>
       <div class="section-label" style="margin-top:12px">已知中继</div>
       <div id="network-known" class="network-list"></div>
-      <p class="supporting">在线节点 = 中继最近 90 秒内收到心跳的去重 node_id；可伪造，仅供参考。可服务中继是当前能连上并返回状态的中继。</p>
+      <p class="supporting">在线节点 = 中继最近 90 秒内收到心跳的去重 peer_id（账号 + 设备标识）；可伪造，仅供参考。可服务中继是当前能连上并返回状态的中继。</p>
       <div class="dialog-actions">
         <button class="md-btn md-btn--text" type="button" id="network-discover">发现中继</button>
         <button class="md-btn md-btn--text" type="button" id="network-refresh">刷新</button>

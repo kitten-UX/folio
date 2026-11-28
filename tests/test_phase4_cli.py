@@ -30,6 +30,13 @@ def run_cli(home: Path, args: list[str], stdin: str = "") -> subprocess.Complete
 
 def test_cli_identity_post_pin_delete(tmp_path):
     home = tmp_path / "cli"
+    # Isolate this node from the public relay BEFORE creating the identity:
+    # the live subscription would otherwise ingest real posts from the
+    # network into the test cache during init.
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.json").write_text(
+        json.dumps({"relay_urls": ["ws://127.0.0.1:9"]}), encoding="utf-8"
+    )
     result = run_cli(home, ["init", "--password-stdin"], "password-123\n")
     assert result.returncode == 0, result.stderr
     assert "地址:" in result.stdout

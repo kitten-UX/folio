@@ -122,14 +122,37 @@ def _skip(relative: Path) -> bool:
     return relative.suffix in SKIP_SUFFIXES
 
 
-def build_archive(root: Path = ROOT) -> tuple[bytes, int]:
-    """Create a gzipped tar of the project, excluding local state."""
+# 中继服务端只依赖这几个文件；其余（Web/CLI/节点/Android/测试）都不要上传。
+RELAY_BUNDLE_PREFIXES = ("relay/",)
+RELAY_BUNDLE_FILES = (
+    "core/__init__.py",
+    "core/errors.py",
+    "core/identity.py",
+    "core/events.py",
+)
+
+
+def _relay_only(relative: Path) -> bool:
+    parts = relative.as_posix()
+    if parts in RELAY_BUNDLE_FILES:
+        return True
+    return any(parts.startswith(prefix) for prefix in RELAY_BUNDLE_PREFIXES)
+
+
+def build_archive(root: Path = ROOT, relay_only: bool = False) -> tuple[bytes, int]:
+    """Create a gzipped tar of the project, excluding local state.
+
+    ``relay_only=True`` 仅打包中继服务端（relay/ + 事件校验所需的 core 模块），
+    不包含桌面端的 Web/CLI/节点/测试代码。
+    """
     buffer = io.BytesIO()
     count = 0
     with tarfile.open(fileobj=buffer, mode="w:gz", compresslevel=9) as archive:
         for path in sorted(root.rglob("*")):
             relative = path.relative_to(root)
             if _skip(relative) or path.is_symlink():
+                continue
+            if relay_only and not _relay_only(relative):
                 continue
             archive.add(path, arcname=str(relative), recursive=False)
             count += 1
@@ -283,6 +306,45 @@ def start_commands(
 """
 
 
+def relay_start_commands(
+    key: Path,
+    user: str,
+    host: str,
+    port: int,
+    remote_dir: str,
+    relay_port: int = 7700,
+    protect_port: int = 7701,
+    home: str = "~",
+) -> str:
+    directory = remote_absolute(remote_dir, home)
+    if directory.startswith("~/"):
+        cd_target = '"$HOME"/' + shlex.quote(directory[2:])
+    else:
+        cd_target = shlex.quote(directory)
+    ssh_prefix = f"ssh -i {shlex.quote(str(key))} -p {port} {user}@{host}"
+    inner = (
+        f"cd {cd_target} && RELAY_PORT={relay_port} PROTECT_PORT={protect_port} "
+        "bash relay/start.sh"
+    )
+    return f"""\
+中继服务端路径：{user}@{host}:{directory}
+
+启动（复制这一条）：
+  {ssh_prefix} {shlex.quote(inner)}
+
+或者先登录再启动：
+  {ssh_prefix}
+  cd {directory}
+  RELAY_PORT={relay_port} PROTECT_PORT={protect_port} bash relay/start.sh
+
+启动后监听 ws://0.0.0.0:{relay_port}（中继 WS）和 0.0.0.0:{protect_port}（POST /protect）。
+客户端填 ws://{host}:{relay_port}；请确认云防火墙/ufw 已放行这两个 TCP 端口。
+
+重跑上传会覆盖代码；中继数据库 relay.db 不在上传包里，不会被清空。
+首次上传或旧库缺列时，中继会自动重建 presence/holders 等临时表。
+"""
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="上传论坛项目到 Linux 服务器（SSH）")
     parser.add_argument("--server", help="服务器 IP 或域名")
@@ -292,6 +354,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--remote-dir", default=DEFAULT_REMOTE_DIR, help="远程目录，默认 ~/forum-mvp")
     parser.add_argument("--web-port", type=int, default=DEFAULT_PORT, help="启动命令里的 Web 端口")
     parser.add_argument("--relay-port", type=int, default=7700, help="上传后检查的中继 TCP 端口")
+    parser.add_argument("--protect-port", type=int, default=7701, help="中继 /protect HTTP 端口")
+    parser.add_argument(
+        "--relay-only",
+        action="store_true",
+        help="只上传中继服务端（relay/ + core 事件校验模块），不含桌面端代码",
+    )
     parser.add_argument("--skip-relay-check", action="store_true", help="上传后不检查中继连通性")
     parser.add_argument("--dry-run", action="store_true", help="只打包并打印命令，不连接服务器")
     args = parser.parse_args(argv)
@@ -319,9 +387,9 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("Web 端口必须在 1-65535 之间")
         remote_dir = args.remote_dir.strip() or DEFAULT_REMOTE_DIR
 
-        archive, count = build_archive()
+        archive, count = build_archive(relay_only=args.relay_only)
         mode = key.stat().st_mode & 0o777
-        print(f"项目: {ROOT}")
+        print(f"项目: {ROOT}{'（仅中继服务端）' if args.relay_only else ''}")
         print(f"文件: {count} 个，压缩后 {len(archive) / 1024:.1f} KB")
         print(f"服务器: {user}@{server}:{args.port}")
         print(f"远程目录: {remote_path_display(remote_dir)}")
@@ -331,7 +399,10 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.dry_run:
             print("\n[dry-run] 未上传。将执行的启动命令：\n")
-            print(start_commands(key, user, server, args.port, remote_dir, args.web_port, "~"))
+            if args.relay_only:
+                print(relay_start_commands(key, user, server, args.port, remote_dir, args.relay_port, args.protect_port, "~"))
+            else:
+                print(start_commands(key, user, server, args.port, remote_dir, args.web_port, "~"))
             return 0
 
         if shutil.which("ssh") is None:
@@ -360,7 +431,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"中继 TCP 不可达: {exc}")
                 print("如果中继尚未启动，先启动它；否则检查 Lightsail/ufw 防火墙是否放行该端口。")
                 print(f"  复测: python scripts/check_relay.py {server} {args.relay_port}")
-        print(start_commands(key, user, server, args.port, remote_dir, args.web_port, home))
+        if args.relay_only:
+            print(relay_start_commands(key, user, server, args.port, remote_dir, args.relay_port, args.protect_port, home))
+        else:
+            print(start_commands(key, user, server, args.port, remote_dir, args.web_port, home))
         return 0
     except (ValueError, FileNotFoundError, RuntimeError, subprocess.TimeoutExpired) as exc:
         print(f"错误: {exc}", file=sys.stderr)

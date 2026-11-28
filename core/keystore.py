@@ -1,7 +1,9 @@
-"""Password-protected keystore: Argon2id + XChaCha20-Poly1305.
+"""Keystore: optional password protection with Argon2id + XChaCha20-Poly1305.
 
-The file contains only public metadata plus the encrypted 32-byte Ed25519
-seed.  Passwords, mnemonics and plaintext seeds are never written anywhere.
+The file contains only public metadata plus the 32-byte Ed25519 seed.  When a
+password is set the seed is encrypted; when the password is empty the seed is
+stored as plain base64 in a 0600 file (private keys never leave the machine).
+Passwords, mnemonics and plaintext seeds are never written to logs.
 """
 
 from __future__ import annotations
@@ -114,14 +116,15 @@ def _decrypt(blob: dict, password: str) -> bytes:
 def create_keystore(
     path: Path,
     seed: bytes,
-    password: str,
+    password: str = "",
     kdf_params: dict | None = None,
 ) -> dict:
     if path.exists():
         raise IdentityExistsError(f"keystore already exists: {path}")
     if len(seed) != 32:
         raise ValidationError("seed must be 32 bytes", "bad_seed")
-    if not isinstance(password, str) or len(password) < MIN_PASSWORD_LEN:
+    password = password or ""
+    if password and len(password) < MIN_PASSWORD_LEN:
         raise ValidationError(f"password must be at least {MIN_PASSWORD_LEN} characters", "weak_password")
     params = dict(KDF_DEFAULTS)
     if kdf_params:
@@ -130,14 +133,18 @@ def create_keystore(
                 params[name] = int(kdf_params[name])
     signing_key = SigningKey(seed)
     pubkey = bytes(signing_key.verify_key).hex()
-    payload = {
+    if password:
+        payload = {"enc": True, **_encrypt(seed, password, params)}
+    else:
+        payload = {"enc": False, "seed": _b64(seed)}
+    full = {
         "version": VERSION,
         "address": address_from_pubkey(bytes(signing_key.verify_key)),
         "pubkey": pubkey,
         "created_at": int(time.time()),
-        **_encrypt(seed, password, params),
+        **payload,
     }
-    _write_private(path, payload)
+    _write_private(path, full)
     return read_keystore_meta(path)
 
 
@@ -163,6 +170,22 @@ def read_keystore_meta(path: Path) -> dict:
     }
 
 
+def _is_plaintext(blob: dict) -> bool:
+    if blob.get("enc") is False:
+        return True
+    return "kdf" not in blob and "seed" in blob
+
+
+def keystore_encrypted(path: Path) -> bool:
+    try:
+        blob = json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError):
+        return True
+    if not isinstance(blob, dict):
+        return True
+    return not _is_plaintext(blob)
+
+
 def unlock_seed(path: Path, password: str) -> bytes:
     try:
         blob = json.loads(path.read_text("utf-8"))
@@ -170,7 +193,14 @@ def unlock_seed(path: Path, password: str) -> bytes:
         raise ValidationError("keystore is unreadable", "bad_keystore") from exc
     if not isinstance(blob, dict):
         raise ValidationError("keystore is malformed", "bad_keystore")
-    seed = _decrypt(blob, password)
+    if _is_plaintext(blob):
+        seed = _unb64(blob.get("seed"), "seed")
+        if len(seed) != 32:
+            raise ValidationError("keystore payload is invalid", "bad_keystore")
+        if bytes(SigningKey(seed).verify_key).hex() != blob.get("pubkey"):
+            raise ValidationError("keystore public key does not match", "bad_keystore")
+        return seed
+    seed = _decrypt(blob, password or "")
     if len(seed) != 32:
         raise ValidationError("keystore payload is invalid", "bad_keystore")
     derived = bytes(SigningKey(seed).verify_key).hex()
@@ -224,9 +254,13 @@ class Vault:
             self._last_active = self._clock()
             return meta
 
-    def unlock(self, password: str) -> dict:
+    @property
+    def encrypted(self) -> bool:
+        return keystore_encrypted(self.path)
+
+    def unlock(self, password: str = "") -> dict:
         with self._lock:
-            seed = unlock_seed(self.path, password)
+            seed = unlock_seed(self.path, password or "")
             self._seed = seed
             self._last_active = self._clock()
             return read_keystore_meta(self.path)

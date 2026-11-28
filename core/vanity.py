@@ -16,7 +16,7 @@ from nacl.signing import SigningKey
 
 from .errors import ValidationError
 from .identity import B32_ALPHABET, address_from_pubkey
-from .mnemonic import derive_seed, entropy_to_mnemonic
+from .mnemonic import derive_seed, encode_mnemonic
 
 
 def normalize_suffix(suffix: str) -> str:
@@ -48,6 +48,7 @@ def generate_vanity(
     suffix: str,
     max_seconds: float = 30.0,
     words: int = 12,
+    fmt: str = "words",
     progress: Callable[[int, float], None] | None = None,
 ) -> dict:
     """Search for an address ending with ``suffix`` until timeout.
@@ -72,7 +73,7 @@ def generate_vanity(
             return {
                 "signing_key": key,
                 "entropy": entropy,
-                "mnemonic": entropy_to_mnemonic(entropy),
+                "mnemonic": encode_mnemonic(entropy, fmt),
                 "address": address,
                 "attempts": attempts,
                 "elapsed": time.monotonic() - started,

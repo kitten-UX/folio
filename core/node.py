@@ -19,7 +19,7 @@ from . import (
     KIND_REPLY,
     KIND_UNFEATURE,
 )
-from .config import Paths, Settings, load_settings, save_settings
+from .config import Paths, Settings, load_device_id, load_settings, save_settings
 from .errors import IdentityExistsError, ValidationError
 from .events import (
     build_delete,
@@ -60,6 +60,7 @@ class ForumNode:
     ) -> None:
         self.paths = Paths(home).ensure()
         self.settings = settings if settings is not None else load_settings(self.paths)
+        self.device_id = load_device_id(self.paths)
         self._closed = False
         self.store = Store(
             self.paths.db,
@@ -71,8 +72,28 @@ class ForumNode:
         self.filters = FilterPipeline(self.settings, self.store, self.paths.filters, classifier)
         meta = self.identity()
         self.sync = SyncService(
-            self.settings, meta["address"] if meta else "", enable_rebroadcast=enable_sync
+            self.settings,
+            meta["address"] if meta else "",
+            enable_rebroadcast=enable_sync,
+            ingest=self._sync_ingest,
+            query=self._sync_query,
+            device_id=self.device_id,
         )
+
+    # ---------------------------------------------------- direct-exchange hooks
+    def _sync_ingest(self, raw: dict) -> dict:
+        """Entry point for events arriving from live relay or direct peers."""
+        try:
+            return self.ingest(raw, own=False, publish=False)
+        except Exception as exc:  # noqa: BLE001 - must never raise into threads
+            return {"status": "error", "detail": str(exc)}
+
+    def _sync_query(self, limit: int, kinds: tuple[int, ...], since: object) -> list[dict]:
+        """Serve direct peer requests from the local cache."""
+        items = self.store.list_events(kinds, limit=min(200, max(1, int(limit))))
+        if isinstance(since, int) and since > 0:
+            items = [e for e in items if e["created_at"] > since]
+        return [self.store.bare(e) for e in items]
 
     # ---------------------------------------------------------------- identity
     def identity(self) -> dict | None:
@@ -86,26 +107,29 @@ class ForumNode:
 
     def create_identity(
         self,
-        password: str,
+        password: str = "",
         words: int = 12,
         vanity_suffix: str = "",
         max_seconds: float = 30.0,
         progress=None,
         kdf_params: dict | None = None,
+        fmt: str = "words",
     ) -> dict:
         if self.vault.exists:
             raise IdentityExistsError("an identity already exists in this data directory")
         vanity_info: dict = {}
         if vanity_suffix:
-            found = generate_vanity(vanity_suffix, max_seconds=max_seconds, words=words, progress=progress)
+            found = generate_vanity(
+                vanity_suffix, max_seconds=max_seconds, words=words, fmt=fmt, progress=progress
+            )
             mnemonic, entropy = found["mnemonic"], found["entropy"]
             vanity_info = {
                 "vanity_attempts": found["attempts"],
                 "vanity_elapsed": round(found["elapsed"], 3),
             }
         else:
-            mnemonic, entropy = generate_mnemonic(words)
-        meta = self.vault.create(derive_seed(entropy), password, kdf_params)
+            mnemonic, entropy = generate_mnemonic(words, fmt)
+        meta = self.vault.create(derive_seed(entropy), password or "", kdf_params)
         self.sync.update(self.settings, meta["address"])
         self.sync.announce_presence()
         return {
@@ -116,11 +140,11 @@ class ForumNode:
             **vanity_info,
         }
 
-    def import_identity(self, mnemonic: str, password: str, kdf_params: dict | None = None) -> dict:
+    def import_identity(self, mnemonic: str, password: str = "", kdf_params: dict | None = None) -> dict:
         if self.vault.exists:
             raise IdentityExistsError("an identity already exists in this data directory")
         seed = derive_seed(mnemonic_to_entropy(mnemonic))
-        meta = self.vault.create(seed, password, kdf_params)
+        meta = self.vault.create(seed, password or "", kdf_params)
         self.sync.update(self.settings, meta["address"])
         self.sync.announce_presence()
         return {
@@ -129,8 +153,8 @@ class ForumNode:
             "identicon": identicon_svg(meta["pubkey"]),
         }
 
-    def unlock(self, password: str) -> dict:
-        meta = self.vault.unlock(password)
+    def unlock(self, password: str = "") -> dict:
+        meta = self.vault.unlock(password or "")
         self.sync.update(self.settings, meta["address"])
         self.sync.announce_presence()
         return meta
@@ -253,8 +277,6 @@ class ForumNode:
             relayed = ok
             if not ok:
                 self.sync.enqueue(event)
-        elif not own:
-            self.sync.enqueue(event)
         return {"status": "added", "event": event, "relayed": relayed}
 
     def pull(self, limit: int = 20) -> dict:
@@ -415,7 +437,7 @@ class ForumNode:
     def _default_protect_servers(self) -> list[dict]:
         if self.settings.protect_servers:
             return self.settings.protect_servers
-        return [{"host": "56.10.14.116", "port": 7700, "key": "", "note": "默认中继/保护服务"}]
+        return [{"host": "56.10.14.116", "port": 7701, "key": "", "note": "默认中继/保护服务"}]
 
     def protect_event(self, event_id: str, server: dict | None = None, timeout: float = 8.0) -> dict:
         event = self.store.get_event(event_id)
@@ -428,17 +450,26 @@ class ForumNode:
             target = servers[0]
         else:
             raise ValidationError("没有配置保护服务器", "no_protect_server")
+        key = str(target.get("key", "") or "")
+        label = f"{str(target.get('host', '')).strip()}:{int(target.get('port', 80) or 80)}"
+
+        # Preferred path: protected storage via the relay's WS protocol.
+        ok, message = self.sync.protect(self.store.bare(event), key)
+        if ok:
+            self.store.set_protection(event_id, label, "ok", "protected via relay")
+            return {"event_id": event_id, "server": label, "status": "ok", "response": "protected via relay"}
+
+        # Fallback: legacy HTTP POST /protect endpoint.
         host = str(target.get("host", "")).strip()
         port = int(target.get("port", 80) or 80)
-        key = str(target.get("key", "") or "")
         if not host:
-            raise ValidationError("保护服务器地址无效", "bad_protect_server")
+            self.store.set_protection(event_id, label, "error", message)
+            return {"event_id": event_id, "server": label, "status": "error", "response": message}
         payload = json.dumps(
             {"event": event_json(event), "key": key},
             ensure_ascii=False,
             separators=(",", ":"),
         ).encode("utf-8")
-        label = f"{host}:{port}"
         try:
             request = urllib.request.Request(
                 f"http://{host}:{port}/protect",
@@ -494,6 +525,8 @@ class ForumNode:
             if meta
             else None,
             "locked": not meta or self.vault.locked,
+            "encrypted": self.vault.encrypted if meta else False,
+            "device_id": self.device_id,
             "remaining_seconds": self.vault.remaining_seconds if meta else 0,
             "cache": stats,
             "settings": self.public_settings(),

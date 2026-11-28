@@ -333,7 +333,7 @@ def cmd_settings(args) -> int:
         node.close()
 
 
-def _run_web(home, port: int) -> int:
+def _run_web(home, port: int, listen: str = "") -> int:
     import uvicorn
 
     from server.app import create_app
@@ -345,13 +345,29 @@ def _run_web(home, port: int) -> int:
     url = f"http://{host}:{port}/?token={quote(token)}"
     print("本地论坛已启动（只监听 127.0.0.1）")
     print(f"打开: {url}")
+    if listen:
+        host_part, _, port_part = listen.rpartition(":")
+        listen_host = host_part or "0.0.0.0"
+        listen_port = int(port_part) if port_part else 7800
+        from core.config import load_settings, save_settings
+
+        from .node import ForumNode
+
+        node = ForumNode(home=paths.home)
+        node.update_settings({"listen_host": listen_host, "listen_port": listen_port})
+        save_settings(node.paths, node.settings)
+        node.sync.update(node.settings)
+        if node.sync.listener:
+            print(f"节点直连交换已开启: ws://0.0.0.0:{node.sync.listener.port}（节点间直接同步数据）")
+            node.sync.announce_address()
+        node.close()
     print("令牌只在本机有效；下面只输出服务日志，Ctrl+C 停止。")
     uvicorn.run(app, host=host, port=port, log_level="info", access_log=False)
     return 0
 
 
 def cmd_serve(args) -> int:
-    return _run_web(_home_for(args), args.port)
+    return _run_web(_home_for(args), args.port, getattr(args, "listen", ""))
 
 
 INTERACTIVE_COMMANDS = [
@@ -683,6 +699,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="不进入 CLI，直接启动 Web 服务；之后只输出服务日志",
     )
     parser.add_argument("--port", type=int, default=8765, help="Web 服务端口（配合 --serve）")
+    parser.add_argument(
+        "--listen",
+        default="",
+        help="开启节点直连交换 [host:]port，如 0.0.0.0:7800（配合 --serve）",
+    )
     sub = parser.add_subparsers(dest="command")
 
     def password_flag(p):
@@ -772,6 +793,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("serve", help="启动本地 Web 界面（127.0.0.1）")
     p.add_argument("--port", type=int, default=8765)
+    p.add_argument(
+        "--listen",
+        default="",
+        help="开启节点直连交换，格式 [host:]port（如 0.0.0.0:7800）",
+    )
     p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("relay", help="启动中继（--public 时监听公网并广播地址）")
@@ -790,7 +816,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.serve:
-        return _run_web(_home_for(args), args.port)
+        return _run_web(_home_for(args), args.port, getattr(args, "listen", ""))
     if args.command is None:
         return interactive(args)
     if args.command == "relay":

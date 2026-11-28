@@ -18,7 +18,99 @@ import kotlin.coroutines.resumeWithException
 
 data class RelayStats(val activeNodes: Int, val events: Int, val relays: Int)
 
-class RelayClient(private val relayUrl: String, private val nodeId: String) {
+/** Long-lived relay subscription delivering live events to a callback. */
+class Subscription(
+    private val relayUrl: String,
+    private val nodeId: String,
+    private val filterJson: String,
+    private val onEvent: (Event) -> Unit,
+) : Thread("folio-subscription") {
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
+    @Volatile
+    private var stopped: Boolean = false
+    @Volatile
+    private var dead: Boolean = false
+    private var socket: WebSocket? = null
+
+    fun stopSafely() {
+        stopped = true
+        socket?.cancel()
+    }
+
+    override fun run() {
+        var backoff = 2_000L
+        while (!stopped) {
+            dead = false
+            val deliverable = AtomicBoolean(false)
+            try {
+                val request = Request.Builder().url(relayUrl).build()
+                val ws = http.newWebSocket(request, object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        backoff = 2_000L
+                        val hello = JSONObject().put("type", "hello")
+                        if (nodeId.isNotBlank()) hello.put("node_id", nodeId)
+                        webSocket.send(hello.toString())
+                        webSocket.send(
+                            JSONObject()
+                                .put("type", "req")
+                                .put("sub_id", "live")
+                                .put("limit", 50)
+                                .put("filter", JSONObject(filterJson))
+                                .toString(),
+                        )
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        if (stopped || deliverable.get()) return
+                        val message = runCatching { JSONObject(text) }.getOrNull() ?: return
+                        if (message.optString("type") == "event") {
+                            val parsed = Event.parse(message.optJSONObject("event")) ?: return
+                            // Deliver outside the OkHttp reader thread callback
+                            // chain so a slow consumer never blocks the socket.
+                            synchronized(this@Subscription) {
+                                if (!deliverable.get()) onEvent(parsed)
+                            }
+                        }
+                    }
+
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        dead = true
+                    }
+
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        dead = true
+                    }
+                })
+                socket = ws
+                while (!stopped && !dead) {
+                    Thread.sleep(200)
+                }
+                ws.cancel()
+            } catch (_: Exception) {
+                // fall through to reconnect
+            }
+            if (stopped) break
+            try {
+                Thread.sleep(backoff)
+            } catch (_: InterruptedException) {
+                break
+            }
+            backoff = (backoff * 3 / 2).coerceAtMost(30_000L)
+        }
+    }
+}
+
+class RelayClient(
+    private val relayUrl: String,
+    private val nodeId: String,
+    private val deviceId: String = "",
+) {
     private val http = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -28,8 +120,15 @@ class RelayClient(private val relayUrl: String, private val nodeId: String) {
 
     private fun hello(): String {
         val obj = JSONObject().put("type", "hello")
-        if (nodeId.isNotBlank()) obj.put("node_id", nodeId)
+        if (nodeId.isNotBlank()) {
+            obj.put("node_id", nodeId)
+            if (deviceId.isNotBlank()) obj.put("device_id", deviceId)
+        }
         return obj.toString()
+    }
+
+    fun subscribe(filterJson: String, onEvent: (Event) -> Unit): Subscription {
+        return Subscription(relayUrl, nodeId, filterJson, onEvent)
     }
 
     private suspend fun <T> runSocket(
@@ -110,8 +209,8 @@ class RelayClient(private val relayUrl: String, private val nodeId: String) {
         )
     }
 
-    suspend fun publish(event: Event): Boolean = withTimeout(15_000) {
-        runSocket<Boolean>(
+    suspend fun publish(event: Event): Pair<Boolean, String> = withTimeout(15_000) {
+        runSocket<Pair<Boolean, String>>(
             initial = { socket ->
                 socket.send(hello())
                 socket.send("""{"type":"event","event":${event.toJson()}}""")
@@ -119,9 +218,14 @@ class RelayClient(private val relayUrl: String, private val nodeId: String) {
             onMessage = { message, _socket, done ->
                 when (message.optString("type")) {
                     "ok" -> if (message.optString("id") == event.id) {
-                        done(message.optBoolean("accepted", false))
+                        done(
+                            Pair(
+                                message.optBoolean("accepted", false),
+                                message.optString("message", ""),
+                            ),
+                        )
                     }
-                    "error" -> done(false)
+                    "error" -> done(Pair(false, message.optString("message", "relay error")))
                 }
             },
         )

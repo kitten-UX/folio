@@ -47,7 +47,7 @@ ERROR_MESSAGES = {
     "bad_address": "地址格式不正确",
     "bad_checksum": "助记词校验失败",
     "unknown_word": "助记词包含未知词",
-    "bad_word_count": "助记词必须是 12 或 24 词",
+    "bad_word_count": "助记词必须是 12 或 24 词（或 24/48 个双字汉字）",
     "weak_password": "密码至少 8 位",
     "timeout": "没有在限定时间内找到靓号，请换短一点的后缀",
     "not_found": "本地没有该事件",
@@ -93,19 +93,20 @@ def _is_loopback_origin(origin: str | None) -> bool:
 
 
 class CreateIdentityIn(BaseModel):
-    password: str = Field(min_length=8, max_length=200)
+    password: str = Field(default="", max_length=200)
     words: int = Field(default=12, ge=12, le=24)
+    fmt: str = Field(default="words", pattern="^(words|pair)$")
     vanity_suffix: str = Field(default="", max_length=6)
     max_seconds: int = Field(default=30, ge=1, le=120)
 
 
 class ImportIdentityIn(BaseModel):
     mnemonic: str = Field(min_length=12, max_length=1000)
-    password: str = Field(min_length=8, max_length=200)
+    password: str = Field(default="", max_length=200)
 
 
 class PasswordIn(BaseModel):
-    password: str = Field(min_length=1, max_length=200)
+    password: str = Field(default="", max_length=200)
 
 
 class ContentIn(BaseModel):
@@ -348,6 +349,7 @@ def create_app(home: Path | str | None = None, token: str | None = None) -> Fast
             words=payload.words,
             vanity_suffix=payload.vanity_suffix,
             max_seconds=payload.max_seconds,
+            fmt=payload.fmt,
         )
         return result
 

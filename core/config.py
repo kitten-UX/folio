@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import threading
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -88,6 +89,8 @@ class Settings:
     ai_filter_model: str = ""
     ai_filter_api_key: str = ""
     node_name: str = ""
+    listen_host: str = ""  # direct-exchange listener bind host ("" = 0.0.0.0)
+    listen_port: int = 0  # 0 = direct exchange disabled
     protect_servers: list[dict] = field(default_factory=list)
     auto_protect_enabled: bool = False
     auto_protect_interval_minutes: int = 60
@@ -141,6 +144,10 @@ class Settings:
                 setattr(self, f.name, _bool(value))
             elif f.name == "auto_protect_interval_minutes":
                 setattr(self, f.name, _clamp_int(value, current, 5, 1440))
+            elif f.name == "listen_port":
+                setattr(self, f.name, _clamp_int(value, current, 0, 65535))
+            elif f.name == "listen_host":
+                setattr(self, f.name, str(value)[:200] if isinstance(value, str) else "")
             elif f.name == "protect_servers":
                 setattr(self, f.name, _protect_servers(value))
             elif f.name == "ai_filter_enabled":
@@ -168,11 +175,23 @@ class Settings:
         os.chmod(path, 0o600)
 
 
+DEVICE_ID_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
+DEVICE_ID_LENGTH = 8
+
+
+def generate_device_id() -> str:
+    return "".join(secrets.choice(DEVICE_ID_ALPHABET) for _ in range(DEVICE_ID_LENGTH))
+
+
 class Paths:
     """All files belonging to one forum node / user."""
 
     def __init__(self, home: Path | str | None = None) -> None:
         self.home = Path(home).expanduser() if home else default_home()
+
+    @property
+    def device_id(self) -> Path:
+        return self.home / "device_id"
 
     @property
     def keystore(self) -> Path:
@@ -205,7 +224,34 @@ class Paths:
         except OSError:
             pass
         self.filters.mkdir(exist_ok=True)
+        try:
+            raw = self.device_id.read_text("utf-8").strip() if self.device_id.exists() else ""
+            if not 4 <= len(raw) <= 24 or any(ch not in DEVICE_ID_ALPHABET for ch in raw):
+                raw = generate_device_id()
+                fd = os.open(self.device_id, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(raw + "\n")
+        except OSError:
+            pass
         return self
+
+
+def load_device_id(paths: Paths) -> str:
+    try:
+        raw = paths.device_id.read_text("utf-8").strip()
+        if 4 <= len(raw) <= 24 and all(ch in DEVICE_ID_ALPHABET for ch in raw):
+            return raw
+    except OSError:
+        pass
+    value = generate_device_id()
+    try:
+        paths.device_id.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(paths.device_id, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(value + "\n")
+    except OSError:
+        pass
+    return value
 
 
 _settings_lock = threading.Lock()

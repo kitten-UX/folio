@@ -1,0 +1,3 @@
+# 中继服务端只需这两项；桌面端（节点/Web/CLI）用仓库根目录的 requirements.txt
+PyNaCl>=1.5
+websockets>=13

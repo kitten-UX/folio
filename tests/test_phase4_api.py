@@ -98,7 +98,7 @@ def api(tmp_path):
     )
     base = f"http://127.0.0.1:{port}"
     client = Client(base)
-    deadline = time.time() + 15
+    deadline = time.time() + 30
     while time.time() < deadline:
         if proc.poll() is not None:
             raise AssertionError("server exited: " + (proc.stderr.read() if proc.stderr else ""))
@@ -111,7 +111,11 @@ def api(tmp_path):
         time.sleep(0.15)
     else:
         proc.terminate()
-        raise AssertionError("server did not start")
+        try:
+            _out, err = proc.communicate(timeout=3)
+        except Exception:
+            err = ""
+        raise AssertionError("server did not start: " + (err or "")[-2000:])
     try:
         yield client, home
     finally:

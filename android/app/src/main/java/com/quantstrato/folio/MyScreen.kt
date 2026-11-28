@@ -62,7 +62,9 @@ fun MyScreen(
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "账号 ${vm.identity.fingerprint}",
+                        vm.profileOf(vm.identity.pubkeyHex).name.ifBlank {
+                            "账号 ${vm.identity.fingerprint}"
+                        },
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Text(
@@ -79,6 +81,22 @@ fun MyScreen(
                     )
                 }
                 TextButton(onClick = { onOpenProfile(vm.identity.address) }) { Text("主页") }
+            }
+        }
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+        ) {
+            Column(Modifier.padding(16.dp)) {
+                Text("个人资料", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "资料以 kind 6 事件广播，桌面端主页同步显示。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                ProfileEditor(vm)
             }
         }
 
@@ -151,6 +169,41 @@ fun MyScreen(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun ProfileEditor(vm: ForumViewModel) {
+    val existing = vm.profileOf(vm.identity.pubkeyHex)
+    var name by remember { mutableStateOf(existing.name) }
+    var about by remember { mutableStateOf(existing.about) }
+    var avatar by remember { mutableStateOf(existing.avatar) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = name,
+            onValueChange = { if (it.length <= 64) name = it },
+            label = { Text("昵称（1-64 字）") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = about,
+            onValueChange = { if (it.length <= 500) about = it },
+            label = { Text("简介（最多 500 字）") },
+            minLines = 2,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = avatar,
+            onValueChange = { avatar = it },
+            label = { Text("头像图片 URL（可留空）") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Button(
+            onClick = { vm.publishProfile(name, about, avatar) },
+            enabled = !vm.busy && name.isNotBlank(),
+        ) { Text("发布资料") }
     }
 }
 
@@ -259,6 +312,7 @@ fun ProfileDialog(
     val pubkeyHex = hex(pubkeyFromAddress(address) ?: ByteArray(0))
     val events = vm.events.filter { it.pubkey == pubkeyHex }
     val own = pubkeyHex == vm.identity.pubkeyHex
+    val profile = vm.profileOf(pubkeyHex)
     var note by remember(address) { mutableStateOf(vm.getNote(address)) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -273,7 +327,23 @@ fun ProfileDialog(
                     IdenticonView(pubkeyHex, Modifier.size(72.dp))
                     Spacer(Modifier.width(12.dp))
                     Column {
-                        Text(address, style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            profile.name.ifBlank { address.takeLast(16) },
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        if (profile.about.isNotBlank()) {
+                            Text(
+                                profile.about,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Text(
+                            address,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         Text(
                             if (own) "这是你自己的主页" else if (vm.isFollowing(address)) "已关注" else "未关注",
                             style = MaterialTheme.typography.bodySmall,
