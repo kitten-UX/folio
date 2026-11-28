@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -137,6 +138,12 @@ private fun ForumScreen(vm: ForumViewModel) {
                     label = { Text("首页") },
                 )
                 NavigationBarItem(
+                    selected = screen == "favorites",
+                    onClick = { screen = "favorites" },
+                    icon = { Icon(Icons.Default.Star, contentDescription = null) },
+                    label = { Text("收藏") },
+                )
+                NavigationBarItem(
                     selected = screen == "my",
                     onClick = { screen = "my" },
                     icon = { Icon(Icons.Default.Person, contentDescription = null) },
@@ -149,11 +156,30 @@ private fun ForumScreen(vm: ForumViewModel) {
             if (vm.busy) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             }
+            if (!vm.hasAccount) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        "当前没有账号（仅浏览模式）：点右上角设置创建或导入账号后才能发帖。本地已缓存的帖子不会丢失。",
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+            }
             if (screen == "my") {
                 MyScreen(
                     vm = vm,
                     onOpenProfile = { profileAddress = it },
                     modifier = Modifier.fillMaxSize(),
+                )
+            } else if (screen == "favorites") {
+                FavoritesScreen(
+                    vm = vm,
+                    onOpen = { detailTarget = it },
+                    onOpenProfile = { profileAddress = it },
                 )
             } else if (vm.events.isEmpty()) {
                 EmptyState(onPull = vm::refresh)
@@ -172,6 +198,8 @@ private fun ForumScreen(vm: ForumViewModel) {
                             onReply = { replyTarget = event },
                             onDelete = { vm.delete(event) },
                             onOpenProfile = { profileAddress = event.address },
+                            isFavorite = vm.isFavorite(event.id),
+                            onFavorite = { vm.toggleFavorite(event) },
                         )
                     }
                 }
@@ -234,6 +262,50 @@ private fun ForumScreen(vm: ForumViewModel) {
 }
 
 @Composable
+private fun FavoritesScreen(
+    vm: ForumViewModel,
+    onOpen: (Event) -> Unit,
+    onOpenProfile: (String) -> Unit,
+) {
+    val favorites = vm.favoriteEvents()
+    if (favorites.isEmpty()) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text("还没有收藏", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "在首页帖子下方点\"☆ 收藏\"，帖子会保存在本机（不随账号切换丢失）。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        return
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        items(favorites, key = { it.id }) { event ->
+            EventCard(
+                event = event,
+                isOwn = event.pubkey == vm.identity.pubkeyHex,
+                parentDeleted = event.parentEvent()?.let { vm.isDeleted(it.id) } == true,
+                onOpen = { onOpen(event) },
+                onReply = {},
+                onDelete = {},
+                onOpenProfile = { onOpenProfile(event.address) },
+                isFavorite = true,
+                onFavorite = { vm.toggleFavorite(event) },
+            )
+        }
+    }
+}
+
+@Composable
 private fun EmptyState(onPull: () -> Unit) {
     Column(
         modifier = Modifier.fillMaxSize().padding(32.dp),
@@ -262,6 +334,8 @@ private fun EventCard(
     onReply: () -> Unit,
     onDelete: () -> Unit,
     onOpenProfile: () -> Unit = {},
+    isFavorite: Boolean = false,
+    onFavorite: () -> Unit = {},
 ) {
     var confirmDelete by remember { mutableStateOf(false) }
     val parent = event.parentEvent()
@@ -341,6 +415,9 @@ private fun EventCard(
             }
             Spacer(Modifier.height(4.dp))
             Row {
+                TextButton(onClick = onFavorite) {
+                    Text(if (isFavorite) "★ 已收藏" else "☆ 收藏")
+                }
                 TextButton(onClick = onReply) { Text("回复") }
                 if (isOwn) {
                     TextButton(onClick = { confirmDelete = true }) { Text("删除") }
@@ -504,9 +581,11 @@ private fun DetailDialog(
 
 @Composable
 private fun SettingsDialog(vm: ForumViewModel, onClose: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var relay by remember { mutableStateOf(vm.relayUrl) }
     var showMnemonic by remember { mutableStateOf(false) }
     var showImport by remember { mutableStateOf(false) }
+    var showVanity by remember { mutableStateOf(false) }
     var mnemonicText by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onClose,
@@ -589,6 +668,9 @@ private fun SettingsDialog(vm: ForumViewModel, onClose: () -> Unit) {
                         Text("显示助记词")
                     }
                 }
+                TextButton(onClick = { showVanity = true }) {
+                    Text("搜索靓号")
+                }
                 Spacer(Modifier.height(4.dp))
                 Text(
                     "身份：${vm.identity.address}",
@@ -614,12 +696,12 @@ private fun SettingsDialog(vm: ForumViewModel, onClose: () -> Unit) {
     )
 
     if (showMnemonic) {
+        val words = vm.exportMnemonic()
         AlertDialog(
             onDismissRequest = { showMnemonic = false },
             title = { Text("当前账号助记词") },
             text = {
                 Column {
-                    val words = vm.exportMnemonic()
                     if (words.isBlank()) {
                         Text(
                             "这个账号的种子没有对应的助记词（旧版设备直接生成），无法导出；" +
@@ -638,6 +720,13 @@ private fun SettingsDialog(vm: ForumViewModel, onClose: () -> Unit) {
             },
             confirmButton = {
                 TextButton(onClick = { showMnemonic = false }) { Text("我已保存") }
+            },
+            dismissButton = {
+                if (words.isNotBlank()) {
+                    TextButton(onClick = { copyToClipboard(context, "folio-mnemonic", words) }) {
+                        Text("复制")
+                    }
+                }
             },
         )
     }
@@ -675,10 +764,65 @@ private fun SettingsDialog(vm: ForumViewModel, onClose: () -> Unit) {
             },
         )
     }
+
+    if (showVanity) {
+        var prefix by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showVanity = false },
+            title = { Text("搜索靓号") },
+            text = {
+                Column {
+                    Text(
+                        "生成新账号，直到地址以指定前缀开头。前缀越长越慢：" +
+                            "2 个字符约千次，3 个字符约数万次（每次都是完整的 BIP39 账号，可导出助记词）。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = prefix,
+                        onValueChange = { prefix = it.filter { c -> c.isLetterOrDigit() }.lowercase() },
+                        label = { Text("地址前缀（a-z、2-7）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (vm.vanitySearching) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "搜索中…已尝试 ${vm.vanityTries} 次",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                if (vm.vanitySearching) {
+                    TextButton(onClick = { vm.cancelVanity() }) { Text("取消搜索") }
+                } else {
+                    TextButton(
+                        onClick = { vm.searchVanity(prefix) },
+                        enabled = prefix.trim().length >= 2,
+                    ) { Text("开始搜索") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showVanity = false }) { Text("关闭") }
+            },
+        )
+    }
 }
 
-private fun timeAgo(timestamp: Long): String {
-    val seconds = (System.currentTimeMillis() / 1000L - timestamp).coerceAtLeast(0)
+private fun copyToClipboard(context: android.content.Context, label: String, text: String) {
+    try {
+        val clipboard = context.getSystemService(
+            android.content.Context.CLIPBOARD_SERVICE,
+        ) as android.content.ClipboardManager
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText(label, text))
+    } catch (_: Exception) {
+    }
+}
+
+private fun timeAgo(timestamp: Long): String {    val seconds = (System.currentTimeMillis() / 1000L - timestamp).coerceAtLeast(0)
     return when {
         seconds < 60 -> "刚刚"
         seconds < 3600 -> "${seconds / 60} 分钟前"

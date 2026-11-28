@@ -9,6 +9,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -134,6 +135,7 @@ class RelayClient(
     private suspend fun <T> runSocket(
         initial: (WebSocket) -> Unit,
         onMessage: (JSONObject, WebSocket, (T) -> Unit) -> Unit,
+        relayOverride: String? = null,
     ): T = withContext(Dispatchers.IO) {
         suspendCancellableCoroutine { continuation ->
             val finished = AtomicBoolean(false)
@@ -149,7 +151,7 @@ class RelayClient(
             }
 
             val socket = http.newWebSocket(
-                Request.Builder().url(relayUrl).build(),
+                Request.Builder().url(relayOverride ?: relayUrl).build(),
                 object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) {
                         try {
@@ -282,6 +284,70 @@ class RelayClient(
             },
             onMessage = { message, _socket, done ->
                 if (message.optString("type") == "ok") done(true)
+            },
+        )
+    }
+
+    /** Online nodes known to the relay, as connectable ws:// URLs. */
+    suspend fun peers(): List<String> = withTimeout(10_000) {
+        runSocket<List<String>>(
+            initial = { socket ->
+                socket.send(hello())
+                socket.send("""{"type":"peers"}""")
+            },
+            onMessage = { message, _socket, done ->
+                if (message.optString("type") == "peers") {
+                    val result = mutableListOf<String>()
+                    val array = message.optJSONArray("peers")
+                    if (array != null) {
+                        for (i in 0 until array.length()) {
+                            val peer = array.optJSONObject(i) ?: continue
+                            val addresses = peer.optJSONArray("addresses") ?: continue
+                            for (j in 0 until addresses.length()) {
+                                val raw = addresses.optString(j).trim()
+                                if (raw.isEmpty()) continue
+                                val url = if (raw.startsWith("ws://") || raw.startsWith("wss://")) {
+                                    raw
+                                } else {
+                                    "ws://$raw"
+                                }
+                                if (!result.contains(url)) result.add(url)
+                            }
+                        }
+                    }
+                    done(result.take(8))
+                }
+            },
+        )
+    }
+
+    /** Direct node-to-node fetch: node_req -> node_events. */
+    suspend fun exchangeFromPeer(nodeUrl: String, limit: Int = 50): List<Event> = withTimeout(12_000) {
+        val events = mutableListOf<Event>()
+        runSocket<List<Event>>(
+            relayOverride = nodeUrl,
+            initial = { socket ->
+                socket.send(
+                    JSONObject()
+                        .put("type", "node_req")
+                        .put("limit", limit.coerceIn(1, 200))
+                        .put("kinds", JSONArray(listOf(1, 2, 5, 6, 8, 9)))
+                        .toString(),
+                )
+            },
+            onMessage = { message, _socket, done ->
+                when (message.optString("type")) {
+                    "node_events" -> {
+                        val array = message.optJSONArray("events")
+                        if (array != null) {
+                            for (i in 0 until array.length()) {
+                                Event.parse(array.optJSONObject(i))?.let(events::add)
+                            }
+                        }
+                        done(events.toList())
+                    }
+                    "error" -> done(events.toList())
+                }
             },
         )
     }

@@ -33,7 +33,10 @@ class ForumViewModel(context: Context) {
     private val pendingTombstones = mutableMapOf<String, String>()
     private var subscription: Subscription? = null
 
-    var identity by mutableStateOf(store.load())
+    var identity by mutableStateOf(store.loadOrNull() ?: identityFromSeed(ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }))
+        private set
+    /** True only when a persisted account exists; posting requires it. */
+    var hasAccount by mutableStateOf(store.accounts().isNotEmpty())
         private set
     var accounts by mutableStateOf(store.accounts())
         private set
@@ -60,6 +63,8 @@ class ForumViewModel(context: Context) {
     var protectServers by mutableStateOf(loadProtectServers())
         private set
     var notes by mutableStateOf(loadNotes())
+        private set
+    var favorites by mutableStateOf(loadFavorites())
         private set
     var activeNodes by mutableStateOf(0)
         private set
@@ -119,11 +124,12 @@ class ForumViewModel(context: Context) {
     fun exportMnemonic(): String = store.mnemonicOf(identity)
 
     private fun afterAccountChange(text: String) {
+        hasAccount = store.accounts().isNotEmpty()
         activeAccountIndex = store.activeIndex()
         accounts = store.accounts()
-        events = emptyList()
-        deleted.clear()
-        pendingTombstones.clear()
+        // The local cache is device-level: posts stay across account switches
+        // and keep being shared (hold/advertise) no matter which account is
+        // active.  Only the subscription identity changes.
         startSubscription()
         message = text
         refresh()
@@ -145,6 +151,10 @@ class ForumViewModel(context: Context) {
 
     fun publishProfile(name: String, about: String, avatar: String) {
         if (busy) return
+        if (!hasAccount) {
+            message = "请先在设置中创建或导入账号"
+            return
+        }
         val cleanName = name.trim()
         if (cleanName.isEmpty() || cleanName.length > 64) {
             message = "昵称必须为 1-64 字"
@@ -204,6 +214,16 @@ class ForumViewModel(context: Context) {
 
     fun isFollowing(address: String): Boolean = follows.contains(address)
 
+    fun isFavorite(eventId: String): Boolean = favorites.contains(eventId)
+
+    fun toggleFavorite(event: Event) {
+        favorites = if (favorites.contains(event.id)) favorites - event.id else favorites + event.id
+        prefs.edit().putString("favorites", favorites.joinToString("\n")).apply()
+    }
+
+    fun favoriteEvents(): List<Event> =
+        events.filter { favorites.contains(it.id) }.sortedByDescending { it.createdAt }
+
     fun getNote(address: String): String = notes[address] ?: ""
 
     fun setNote(address: String, note: String) {
@@ -233,6 +253,10 @@ class ForumViewModel(context: Context) {
             return
         }
         if (busy) return
+        if (!hasAccount) {
+            message = "请先在设置中创建或导入账号"
+            return
+        }
         busy = true
         scope.launch {
             try {
@@ -272,6 +296,10 @@ class ForumViewModel(context: Context) {
 
     fun protect(event: Event, server: ProtectServer? = null) {
         if (busy) return
+        if (!hasAccount) {
+            message = "请先在设置中创建或导入账号"
+            return
+        }
         val target = server ?: protectServers.firstOrNull()
             ?: ProtectServer("56.10.14.116", 7701, "")
         busy = true
@@ -309,8 +337,7 @@ class ForumViewModel(context: Context) {
         scope.launch {
             try {
                 val client = client()
-                // Relay pull returns protected data first; normal content
-                // arrives live via the subscription.
+                // 1) protected data stored on the relay
                 val pulled = client.pull(50)
                 merge(pulled)
                 runCatching { activeNodes = client.stats().activeNodes }
@@ -318,7 +345,22 @@ class ForumViewModel(context: Context) {
                     val discovered = client.relays()
                     rememberRelays(discovered)
                 }
-                message = if (pulled.isEmpty()) "已同步（新内容会实时到达）" else "同步 ${pulled.size} 条保护内容"
+                // 2) P2P: ask the relay for online peers, then fetch their
+                //    recent posts directly (node_req -> node_events).  This is
+                //    how history crosses nodes without the relay storing it.
+                var peerCount = 0
+                runCatching {
+                    for (url in client.peers()) {
+                        val events = runCatching { client.exchangeFromPeer(url, 60) }.getOrNull() ?: continue
+                        if (events.isNotEmpty()) peerCount += 1
+                        merge(events)
+                    }
+                }
+                message = when {
+                    pulled.isNotEmpty() -> "同步 ${pulled.size} 条保护内容"
+                    peerCount > 0 -> "已从 $peerCount 个节点交换数据"
+                    else -> "已同步（新内容会实时到达）"
+                }
             } catch (error: Exception) {
                 message = "连接失败：${error.message ?: "未知错误"}"
             } finally {
@@ -339,6 +381,10 @@ class ForumViewModel(context: Context) {
         }
         if (title.trim().length > 30) {
             message = "标题不能超过 30 字"
+            return
+        }
+        if (!hasAccount) {
+            message = "请先在设置中创建或导入账号"
             return
         }
         if (busy) return
@@ -376,6 +422,10 @@ class ForumViewModel(context: Context) {
             message = "内容不能为空"
             return
         }
+        if (!hasAccount) {
+            message = "请先在设置中创建或导入账号"
+            return
+        }
         if (busy) return
         busy = true
         scope.launch {
@@ -399,6 +449,10 @@ class ForumViewModel(context: Context) {
 
     fun delete(event: Event) {
         if (busy) return
+        if (!hasAccount) {
+            message = "请先在设置中创建或导入账号"
+            return
+        }
         busy = true
         scope.launch {
             try {
@@ -493,6 +547,65 @@ class ForumViewModel(context: Context) {
             val obj = JSONObject(raw)
             obj.keys().asSequence().associateWith { obj.optString(it) }
         }.getOrDefault(emptyMap())
+    }
+
+    private fun loadFavorites(): Set<String> {
+        return (prefs.getString("favorites", "") ?: "")
+            .split('\n')
+            .map { it.trim() }
+            .filter { it.length == 64 }
+            .toSet()
+    }
+
+    // ---------------------------------------------------------- vanity search
+    var vanitySearching by mutableStateOf(false)
+        private set
+    var vanityTries by mutableStateOf(0L)
+        private set
+    @Volatile
+    private var vanityCancel: Boolean = false
+
+    fun cancelVanity() {
+        vanityCancel = true
+    }
+
+    /**
+     * Generate accounts until the base32 address starts with [prefixRaw]
+     * (a-z / 2-7).  Found accounts are persisted via addAccount.
+     */
+    fun searchVanity(prefixRaw: String) {
+        if (vanitySearching) return
+        val prefix = prefixRaw.trim().lowercase()
+        if (!Regex("[a-z2-7]{1,5}").matches(prefix)) {
+            message = "前缀只能是 1-5 个 base32 字符（a-z、2-7）"
+            return
+        }
+        vanitySearching = true
+        vanityCancel = false
+        vanityTries = 0
+        scope.launch(Dispatchers.Default) {
+            val rnd = java.security.SecureRandom()
+            try {
+                while (isActive && !vanityCancel) {
+                    val entropy = ByteArray(16).also { rnd.nextBytes(it) }
+                    val seed = Mnemonic.deriveSeed(entropy)
+                    val candidate = identityFromSeed(seed)
+                    vanityTries += 1
+                    if (candidate.address.startsWith(prefix)) {
+                        val found = store.addAccount(seed, entropy)
+                        withContext(Dispatchers.Main) {
+                            afterAccountChange("找到靓号 ${found.address.take(prefix.length)}…（${vanityTries} 次）")
+                        }
+                        return@launch
+                    }
+                }
+                withContext(Dispatchers.Main) {
+                    if (vanityCancel) message = "靓号搜索已取消（共 ${vanityTries} 次）"
+                }
+            } finally {
+                vanitySearching = false
+            }
+        }
     }
 
     private fun rememberRelays(urls: List<String>) {

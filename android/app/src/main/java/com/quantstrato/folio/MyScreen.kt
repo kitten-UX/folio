@@ -62,8 +62,12 @@ fun MyScreen(
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        vm.profileOf(vm.identity.pubkeyHex).name.ifBlank {
-                            "账号 ${vm.identity.fingerprint}"
+                        if (!vm.hasAccount) {
+                            "未创建账号（浏览模式）"
+                        } else {
+                            vm.profileOf(vm.identity.pubkeyHex).name.ifBlank {
+                                "账号 ${vm.identity.fingerprint}"
+                            }
                         },
                         style = MaterialTheme.typography.titleMedium,
                     )

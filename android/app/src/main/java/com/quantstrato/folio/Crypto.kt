@@ -127,6 +127,12 @@ class IdentityStore(context: Context) {
 
     fun load(): Identity = loadIndex(activeIndex())
 
+    /** Identity only when a persisted account exists; never a throwaway. */
+    fun loadOrNull(): Identity? {
+        if (storedAccounts().isEmpty()) return null
+        return loadIndex(activeIndex())
+    }
+
     fun activeIndex(): Int = prefs.getInt("active", 0).coerceIn(0, (accountCount() - 1).coerceAtLeast(0))
 
     private fun loadIndex(index: Int): Identity {
@@ -169,6 +175,11 @@ class IdentityStore(context: Context) {
         require(index in accounts.indices) { "账号不存在" }
         prefs.edit().putInt("active", index).apply()
         identityFromSeed(accounts[index].seed)
+    }
+
+    /** Persist a specific seed+entropy as a new account (used by vanity search). */
+    fun addAccount(seed: ByteArray, entropy: ByteArray?): Identity = synchronized(lock) {
+        appendAccount(seed, entropy)
     }
 
     private fun storedAccounts(): List<StoredAccount> {
