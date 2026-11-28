@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -132,7 +133,7 @@ private fun ForumScreen(vm: ForumViewModel) {
                 NavigationBarItem(
                     selected = screen == "feed",
                     onClick = { screen = "feed" },
-                    icon = { Icon(Icons.Default.Refresh, contentDescription = null) },
+                    icon = { Icon(Icons.Default.Home, contentDescription = null) },
                     label = { Text("首页") },
                 )
                 NavigationBarItem(
@@ -504,6 +505,9 @@ private fun DetailDialog(
 @Composable
 private fun SettingsDialog(vm: ForumViewModel, onClose: () -> Unit) {
     var relay by remember { mutableStateOf(vm.relayUrl) }
+    var showMnemonic by remember { mutableStateOf(false) }
+    var showImport by remember { mutableStateOf(false) }
+    var mnemonicText by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("设置") },
@@ -551,16 +555,50 @@ private fun SettingsDialog(vm: ForumViewModel, onClose: () -> Unit) {
                 TextButton(onClick = vm::discover, enabled = !vm.busy) {
                     Text("发现中继")
                 }
+                Text(
+                    "设备 ID：${vm.deviceId}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                Text("账号", style = MaterialTheme.typography.titleSmall)
+                vm.accounts.forEach { account ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IdenticonView(account.identity.pubkeyHex, Modifier.size(24.dp))
+                        Spacer(Modifier.width(6.dp))
+                        TextButton(
+                            onClick = { vm.switchAccount(account.index) },
+                            enabled = account.index != vm.activeAccountIndex && !vm.busy,
+                        ) {
+                            Text(
+                                (if (account.index == vm.activeAccountIndex) "● " else "") +
+                                    "账号 ${account.identity.fingerprint}" +
+                                    if (account.index == vm.activeAccountIndex) "（当前）" else "",
+                            )
+                        }
+                    }
+                }
+                Row {
+                    TextButton(onClick = { vm.newAccount() }, enabled = !vm.busy) {
+                        Text("新建账号")
+                    }
+                    TextButton(onClick = { showImport = true }, enabled = !vm.busy) {
+                        Text("导入账号")
+                    }
+                    TextButton(onClick = { showMnemonic = true }) {
+                        Text("显示助记词")
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
                 Text(
                     "身份：${vm.identity.address}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    "当前 Android MVP 的身份只保存在本机 Keystore，不提供助记词导出。",
+                    "助记词与桌面端通用（BIP39 中文 + HKDF），可在两端导入同一账号；请勿泄露。",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         },
@@ -574,6 +612,69 @@ private fun SettingsDialog(vm: ForumViewModel, onClose: () -> Unit) {
             TextButton(onClick = onClose) { Text("关闭") }
         },
     )
+
+    if (showMnemonic) {
+        AlertDialog(
+            onDismissRequest = { showMnemonic = false },
+            title = { Text("当前账号助记词") },
+            text = {
+                Column {
+                    val words = vm.exportMnemonic()
+                    if (words.isBlank()) {
+                        Text(
+                            "这个账号的种子没有对应的助记词（旧版设备直接生成），无法导出；" +
+                                "新建/导入的账号都可以导出。",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    } else {
+                        Text(
+                            "请抄写并妥善保存，任何人拿到助记词都能控制该账号：",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(words, style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showMnemonic = false }) { Text("我已保存") }
+            },
+        )
+    }
+
+    if (showImport) {
+        AlertDialog(
+            onDismissRequest = { showImport = false },
+            title = { Text("导入账号") },
+            text = {
+                Column {
+                    Text(
+                        "输入桌面端导出的 12/24 个中文助记词（空格分隔）。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = mnemonicText,
+                        onValueChange = { mnemonicText = it },
+                        label = { Text("助记词") },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.importAccount(mnemonicText)
+                    showImport = false
+                    onClose()
+                }) { Text("导入") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showImport = false }) { Text("取消") }
+            },
+        )
+    }
 }
 
 private fun timeAgo(timestamp: Long): String {
