@@ -16,7 +16,11 @@ import threading
 import time
 from pathlib import Path
 
-from argon2.low_level import Type, hash_secret_raw
+try:
+    from argon2.low_level import Type, hash_secret_raw
+except ImportError:  # 不设密码的 keystore 不需要 argon2；设密码时报清晰错误
+    Type = None
+    hash_secret_raw = None
 from nacl import bindings
 from nacl.signing import SigningKey
 
@@ -63,6 +67,12 @@ def _write_private(path: Path, payload: dict) -> None:
 
 
 def _derive_key(password: str, salt: bytes, params: dict) -> bytes:
+    if hash_secret_raw is None:
+        raise ValidationError(
+            "设置了密码但没有安装 argon2-cffi；请执行 pip install -r requirements.txt，"
+            "或留空密码使用不加密模式",
+            "missing_kdf",
+        )
     return hash_secret_raw(
         secret=password.encode("utf-8"),
         salt=salt,

@@ -189,7 +189,10 @@ fun jsonQuote(value: String): String {
 }
 
 fun tagsJson(tags: List<List<String>>): String {
-    return tags.joinToString(prefix = "[", postfix = "]") { tag ->
-        tag.joinToString(prefix = "[", postfix = "]") { jsonQuote(it) }
+    // Canonical JSON uses compact separators (",") -- joinToString's default
+    // is ", " (with a space), which would break id compatibility with the
+    // Python core's json.dumps(separators=(",", ":")).
+    return tags.joinToString(separator = ",", prefix = "[", postfix = "]") { tag ->
+        tag.joinToString(separator = ",", prefix = "[", postfix = "]") { jsonQuote(it) }
     }
 }
