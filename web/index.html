@@ -71,23 +71,28 @@
       </button>
 
       <form id="create-form" class="stack" novalidate>
-        <div class="section-label">助记词长度</div>
-        <div class="segmented" role="radiogroup" aria-label="助记词长度">
-          <button type="button" class="segmented__item is-selected" data-words="12" role="radio" aria-checked="true">12 词</button>
-          <button type="button" class="segmented__item" data-words="24" role="radio" aria-checked="false">24 词</button>
+        <div class="section-label">助记词形式</div>
+        <div class="segmented" role="radiogroup" aria-label="助记词形式">
+          <button type="button" class="segmented__item is-selected" data-m="chars" role="radio" aria-checked="true">12 字（12 格 × 2 字）</button>
+          <button type="button" class="segmented__item" data-m="12" role="radio" aria-checked="false">12 词</button>
+          <button type="button" class="segmented__item" data-m="24" role="radio" aria-checked="false">24 词</button>
         </div>
-        <div class="section-label">助记词样式</div>
-        <div class="segmented" role="radiogroup" aria-label="助记词样式">
-          <button type="button" class="segmented__item is-selected" data-fmt="words" role="radio" aria-checked="true">标准词</button>
-          <button type="button" class="segmented__item" data-fmt="pair" role="radio" aria-checked="false">双字词（12 格 × 2 字）</button>
-        </div>
-        <p class="supporting">双字词模式生成 24 个连续汉字，正好写满 12 格备份卡，每格 2 个字。</p>
+        <p class="supporting" id="mnemonic-mode-hint">12 字 = 24 个连续汉字，正好写满 12 格备份卡，每格 2 个字；12 词 / 24 词为标准词表模式。</p>
 
         <div class="md-field">
           <input id="create-vanity" type="text" placeholder=" " maxlength="6" autocomplete="off" spellcheck="false">
-          <label for="create-vanity">靓号后缀（可选，a-z / 2-7）</label>
+          <label for="create-vanity">靓号后缀（可选，需以 a 或 q 结尾）</label>
         </div>
-        <p class="supporting" id="vanity-hint">后缀越长越慢；搜索超时会自动放弃并提示。</p>
+        <div class="field-row">
+          <p class="supporting" id="vanity-hint">地址末位只能是 a 或 q；例如 67a、2xq 这样的后缀。</p>
+          <button class="md-btn md-btn--tonal" type="button" id="vanity-speedtest">
+            <svg class="icon"><use href="#i-refresh"/></svg>测速预估
+          </button>
+        </div>
+        <div class="md-field">
+          <input id="create-max-seconds" type="number" min="5" max="600" value="120" placeholder=" ">
+          <label for="create-max-seconds">最长搜索秒数（5-600）</label>
+        </div>
 
         <div class="md-field">
           <input id="create-password" type="password" placeholder=" " autocomplete="new-password">
@@ -107,7 +112,7 @@
 
       <form id="import-form" class="stack" hidden novalidate>        <div class="md-field md-field--area">
           <textarea id="import-mnemonic" rows="4" placeholder=" " spellcheck="false"></textarea>
-          <label for="import-mnemonic">12 / 24 个词，或 24 / 48 个双字汉字</label>
+          <label for="import-mnemonic">12 词 / 24 词，或 12 字 / 24 字（连续汉字，自动识别）</label>
         </div>
         <div class="md-field">
           <input id="import-password" type="password" placeholder=" " autocomplete="new-password">

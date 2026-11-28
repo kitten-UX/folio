@@ -109,10 +109,17 @@ def test_vanity_suffix_is_found_and_recoverable():
         normalize_suffix("bad0")
     with pytest.raises(ValidationError):
         normalize_suffix("toolong1")
+    # 末位只能是 a/q（base32 填充位），其他结尾必须提前拒绝。
+    with pytest.raises(ValidationError) as exc:
+        normalize_suffix("67c")
+    assert exc.value.code == "bad_suffix"
+    assert normalize_suffix("67a") == "67a"
 
     result = generate_vanity("a", max_seconds=20)
     assert result["address"].endswith("a")
     assert result["attempts"] >= 1
+    quick = generate_vanity("67a", max_seconds=20)
+    assert quick["address"].endswith("67a")
     mnemonic = result["mnemonic"]
     recovered = SigningKey(derive_seed(mnemonic_to_entropy(mnemonic)))
     assert recovered.verify_key == result["signing_key"].verify_key
@@ -120,7 +127,7 @@ def test_vanity_suffix_is_found_and_recoverable():
 
 def test_vanity_timeout_reports_attempts():
     with pytest.raises(ValidationError) as exc:
-        generate_vanity("zzzzzz", max_seconds=0.2)
+        generate_vanity("zzzza", max_seconds=0.2)
     assert exc.value.code == "timeout"
 
 

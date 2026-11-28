@@ -72,13 +72,23 @@ def normalize_relay_url(raw: object) -> str:
         return ""
     if parsed.path not in ("", "/"):
         return ""
-    if parsed.port is not None and not 1 <= parsed.port <= 65535:
+    try:
+        port = parsed.port
+    except ValueError:
+        return ""
+    if port is not None and not 1 <= port <= 65535:
         return ""
     host = parsed.hostname
     if ":" in host and not host.startswith("["):
         host = f"[{host}]"
-    port = f":{parsed.port}" if parsed.port else ""
-    return f"{parsed.scheme}://{host}{port}"
+    port_text = f":{port}" if port else ""
+    return f"{parsed.scheme}://{host}{port_text}"
+
+
+def ws_url_for_host(ip: str, port: int) -> str:
+    """Build a ws:// URL, bracketing IPv6 literals."""
+    host = f"[{ip}]" if ":" in ip else ip
+    return f"ws://{host}:{port}"
 
 
 def normalize_device_id(value: object) -> str:
@@ -720,6 +730,13 @@ class RelayServer:
                     event.get("kind", ""),
                     exc,
                 )
+                if exc.code == "bad_id":
+                    # Debug aid: dump the raw event so the sender can compare
+                    # what they signed against what the relay recomputed.
+                    try:
+                        log.warning("rejected event dump: %s", event_json(event))
+                    except Exception:  # noqa: BLE001
+                        log.warning("rejected event dump failed: %r", event)
                 await self._send(
                     ws,
                     {
@@ -823,7 +840,7 @@ async def _run(args) -> None:
                 "无法自动检测公网 IP；请加 --public-ip 你的公网IP，"
                 "或用 --advertise ws://IP:端口"
             )
-        advertise = f"ws://{public_ip}:{args.port}"
+        advertise = ws_url_for_host(public_ip, args.port)
     peers = list(args.peer or [])
     env_peers = os.environ.get("FORUM_RELAY_PEERS", "")
     if env_peers:

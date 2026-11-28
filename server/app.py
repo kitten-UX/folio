@@ -97,7 +97,7 @@ class CreateIdentityIn(BaseModel):
     words: int = Field(default=12, ge=12, le=24)
     fmt: str = Field(default="words", pattern="^(words|pair)$")
     vanity_suffix: str = Field(default="", max_length=6)
-    max_seconds: int = Field(default=30, ge=1, le=120)
+    max_seconds: int = Field(default=30, ge=5, le=600)
 
 
 class ImportIdentityIn(BaseModel):
@@ -249,8 +249,10 @@ def create_app(home: Path | str | None = None, token: str | None = None) -> Fast
     @app.exception_handler(ValidationError)
     async def _invalid(_request: Request, exc: ValidationError):
         status = 401 if exc.code == "bad_password" else 400
+        # timeout 的原始消息带尝试次数/速率，比通用文案更有诊断价值。
+        detail = str(exc) if exc.code == "timeout" else ERROR_MESSAGES.get(exc.code, str(exc))
         return JSONResponse(
-            {"detail": ERROR_MESSAGES.get(exc.code, str(exc)), "code": exc.code},
+            {"detail": detail, "code": exc.code},
             status_code=status,
         )
 
@@ -469,6 +471,25 @@ def create_app(home: Path | str | None = None, token: str | None = None) -> Fast
     @api.post("/relays/discover", dependencies=[Depends(require_csrf)])
     def discover_relays():
         return {"relays": node.discover_relays()}
+
+    @api.get("/vanity/benchmark")
+    def vanity_benchmark(suffix: str = ""):
+        """本机搜索速率 + 按后缀估算期望尝试次数与耗时。"""
+        from core.errors import ValidationError as _VE
+        from core.vanity import benchmark, normalize_suffix
+
+        per_attempt = benchmark(128)
+        result = {"attempts_per_sec": round(1 / per_attempt, 1)}
+        if suffix.strip():
+            try:
+                wanted = normalize_suffix(suffix)
+            except _VE:
+                return result
+            result["expected_attempts"] = 2 * 32 ** (len(wanted) - 1)
+            result["estimated_seconds"] = round(
+                result["expected_attempts"] / result["attempts_per_sec"], 1
+            )
+        return result
 
     @api.post("/report", dependencies=[Depends(require_csrf)])
     def report(payload: ReportIn):

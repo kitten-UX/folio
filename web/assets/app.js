@@ -20,7 +20,6 @@
     profileAddress: "",
     pendingMnemonic: "",
     onboardingBack: "",
-    createFmt: "words",
     confirmResolve: null,
     snackbarTimer: 0,
     pollTimer: 0,
@@ -1128,6 +1127,7 @@
 
   // ------------------------------------------------------------------ onboarding
   let createWords = 12;
+  let createFmt = "words";
 
   function bindOnboarding() {
     $$(".onboarding__tabs .segmented__item").forEach((tab) => {
@@ -1141,24 +1141,61 @@
       });
     });
 
-    $$("[data-words]").forEach((button) => {
+    $$("[data-m]").forEach((button) => {
       button.addEventListener("click", () => {
-        createWords = Number(button.dataset.words);
-        $$("[data-words]").forEach((item) => {
+        const mode = button.dataset.m;
+        if (mode === "chars") {
+          createWords = 12;
+          createFmt = "pair";
+          $("#mnemonic-mode-hint").textContent =
+            "12 字 = 24 个连续汉字，正好写满 12 格备份卡，每格 2 个字。";
+        } else {
+          createWords = Number(mode);
+          createFmt = "words";
+          $("#mnemonic-mode-hint").textContent =
+            "标准 BIP39 中文词表模式；创建后显示一次，导入时支持任意模式自动识别。";
+        }
+        $$("[data-m]").forEach((item) => {
           item.classList.toggle("is-selected", item === button);
           item.setAttribute("aria-checked", item === button ? "true" : "false");
         });
       });
     });
 
-    $$("[data-fmt]").forEach((button) => {
-      button.addEventListener("click", () => {
-        state.createFmt = button.dataset.fmt;
-        $$("[data-fmt]").forEach((item) => {
-          item.classList.toggle("is-selected", item === button);
-          item.setAttribute("aria-checked", item === button ? "true" : "false");
-        });
-      });
+    $("#vanity-speedtest").addEventListener("click", async () => {
+      const hint = $("#vanity-hint");
+      const suffix = $("#create-vanity").value.trim().toLowerCase();
+      const button = $("#vanity-speedtest");
+      button.disabled = true;
+      hint.textContent = "正在测速…";
+      try {
+        const result = await api(`/api/vanity/benchmark?suffix=${encodeURIComponent(suffix)}`);
+        const rate = result.attempts_per_sec || 0;
+        if (!suffix || !result.estimated_seconds) {
+          hint.textContent = `本机速率约 ${rate.toLocaleString()} 次/秒（末位 a/q 计 2 种，其余每位 32 种）。`;
+        } else {
+          const seconds = result.estimated_seconds;
+          const display =
+            seconds < 1
+              ? "<1 秒"
+              : seconds < 90
+                ? `${Math.round(seconds)} 秒`
+                : seconds < 5400
+                  ? `${Math.round(seconds / 60)} 分钟`
+                  : `${(seconds / 3600).toFixed(1)} 小时`;
+          const warning =
+            seconds > 600
+              ? "；远超最长搜索时间，大概率超时，建议换短后缀"
+              : seconds > 120
+                ? "；建议调大“最长搜索秒数”"
+                : "";
+          hint.textContent = `速率约 ${rate.toLocaleString()} 次/秒；“${suffix}”期望尝试 ${result.expected_attempts.toLocaleString()} 次，平均约 ${display}${warning}。`;
+        }
+      } catch (error) {
+        hint.textContent = "测速失败，请确认本地服务仍在运行。";
+      } finally {
+        button.disabled = false;
+      }
     });
 
     $("#create-vanity").addEventListener("input", (event) => {
@@ -1167,15 +1204,20 @@
       event.target.value = suffix;
       const hint = $("#vanity-hint");
       if (!suffix) {
-        hint.textContent = "后缀越长越慢；搜索超时会自动放弃并提示。";
+        hint.textContent = "地址末位只能是 a 或 q；例如 67a、2xq 这样的后缀。";
         return;
       }
       if (!/^[a-z2-7]{1,6}$/.test(suffix)) {
         hint.textContent = "只允许 a-z 与 2-7；0、1、8、9 不能用于地址后缀。";
         return;
       }
-      const estimate = (32 ** suffix.length) / 18000;
-      hint.textContent = `预计搜索 ${estimate < 1 ? "<1" : Math.round(estimate)} 秒；超时会提示换短一点的后缀。`;
+      if (!/[aq]$/.test(suffix)) {
+        hint.textContent = `地址末位只能是 a 或 q（base32 填充位决定），以“${suffix.slice(-1)}”结尾的后缀永远搜不到；请改用 ${suffix.slice(0, -1)}a 或 ${suffix.slice(0, -1)}q。`;
+        return;
+      }
+      const space = 2 * 32 ** (suffix.length - 1);
+      const estimate = space / 10000;
+      hint.textContent = `预计平均 ${estimate < 1 ? "<1" : Math.round(estimate)} 秒（按 1 万次/秒估算）；若超时，提示里会显示实际尝试次数和速率。`;
     });
 
     $("#create-form").addEventListener("submit", async (event) => {
@@ -1201,6 +1243,11 @@
         errorBox.hidden = false;
         return;
       }
+      if (suffix && !/[aq]$/.test(suffix)) {
+        errorBox.textContent = `地址末位只能是 a 或 q；请改用 ${suffix.slice(0, -1)}a 或 ${suffix.slice(0, -1)}q`;
+        errorBox.hidden = false;
+        return;
+      }
       const button = $("#create-submit");
       button.disabled = true;
       const startedAt = Date.now();
@@ -1213,7 +1260,13 @@
       try {
         const result = await api("/api/identity", {
           method: "POST",
-          body: { password, words: createWords, fmt: state.createFmt, vanity_suffix: suffix, max_seconds: 60 },
+          body: {
+            password,
+            words: createWords,
+            fmt: createFmt,
+            vanity_suffix: suffix,
+            max_seconds: Math.min(600, Math.max(5, Number($("#create-max-seconds").value) || 120)),
+          },
         });
         state.pendingMnemonic = result.mnemonic;
         if (result.vanity_attempts) {
@@ -1221,7 +1274,10 @@
         }
         openMnemonic(result.mnemonic);
       } catch (error) {
-        errorBox.textContent = error.message;
+        errorBox.textContent =
+          error.code === "identity_exists"
+            ? "这个账号已有身份，无法再搜靓号；请在顶栏“切换账号”里新建账号后再搜。"
+            : error.message;
         errorBox.hidden = false;
       } finally {
         clearInterval(searchTimer);

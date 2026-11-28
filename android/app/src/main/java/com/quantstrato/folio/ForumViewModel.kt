@@ -183,6 +183,21 @@ class ForumViewModel(context: Context) {
         message = null
     }
 
+    /** Copy canonical/id debug data to the clipboard for bad_id diagnosis. */
+    private fun copyEventDebug(event: Event) {
+        try {
+            val clipboard = appContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                as android.content.ClipboardManager
+            clipboard.setPrimaryClip(
+                android.content.ClipData.newPlainText(
+                    "event-debug",
+                    "ID=${event.id}\nCANON=${event.canonical()}",
+                ),
+            )
+        } catch (_: Exception) {
+        }
+    }
+
     fun isDeleted(eventId: String): Boolean = deleted.contains(eventId)
 
     fun isFeatured(eventId: String): Boolean = featured.contains(eventId)
@@ -344,7 +359,8 @@ class ForumViewModel(context: Context) {
                     message = "已发布"
                     onDone()
                 } else {
-                    message = "中继拒绝：${reason.ifBlank { "未知原因" }}"
+                    if (reason.startsWith("bad_id")) copyEventDebug(event)
+                    message = "中继拒绝：${reason.ifBlank { "未知原因" }}（调试数据已复制）"
                 }
             } catch (error: Exception) {
                 message = "发布失败：${error.message ?: "网络错误"}"
